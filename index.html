@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deriv Synthetic Scanner</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101827;color:#f1f5f9;font-family:Arial,sans-serif;padding:16px}
+h1{font-size:23px;margin:5px 0}
+.sub{color:#9caec4;font-size:13px;margin-bottom:18px}
+.status{padding:12px;background:#1e293b;border-radius:9px;margin-bottom:15px;font-size:14px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#f59e0b;margin-right:7px}
+button{background:#2563eb;color:white;border:0;padding:12px 17px;border-radius:8px;font-weight:bold}
+.cards{display:grid;gap:12px;margin-top:16px}
+.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:15px}
+.name{font-weight:bold;font-size:17px}
+.price{font-size:23px;font-weight:bold;margin:12px 0}
+.signal{font-weight:bold;padding:7px 10px;border-radius:6px;display:inline-block;background:#475569}
+.buy{background:#065f46;color:#d1fae5}
+.sell{background:#991b1b;color:#fee2e2}
+.no{background:#475569;color:#e2e8f0}
+.details{font-size:13px;line-height:1.9;color:#cbd5e1;margin-top:12px}
+.small{font-size:12px;color:#94a3b8;margin-top:15px;line-height:1.6}
+</style>
+</head>
+<body>
+<h1>Deriv Synthetic Scanner</h1>
+<div class="sub">Live market monitoring • Read-only • No automatic trading</div>
+
+<div class="status" id="status">
+<span class="dot"></span>Connecting to Deriv...
+</div>
+<button onclick="connect()">Reconnect</button>
+<div class="cards" id="cards"></div>
+
+<div class="small">
+Signals are experimental technical-analysis calculations, not guaranteed trade opportunities.
+Always verify prices and setups on your Deriv MT5 platform.
+Do not use these signals with real money until thoroughly tested.
+</div>
+
+<script>
+const ENDPOINT =
+"wss://api.derivws.com/trading/v1/options/ws/public";
+
+const wanted = [10,25,50,75];
+let ws;
+let markets = {};
+let requestMap = {};
+let requestId = 10;
+
+function status(message){
+ document.getElementById("status").textContent = message;
+}
+
+function connect(){
+ if(ws) ws.close();
+
+ markets = {};
+ requestMap = {};
+ document.getElementById("cards").innerHTML = "";
+ status("Connecting to Deriv public market data...");
+
+ ws = new WebSocket(ENDPOINT);
+
+ ws.onopen = () => {
+  status("Connected. Finding synthetic markets...");
+  ws.send(JSON.stringify({
+   active_symbols:"brief",
+   req_id:1
+  }));
+ };
+
+ ws.onmessage = event => {
+  let d;
+  try { d = JSON.parse(event.data); }
+  catch(e){ return; }
+
+  if(d.error){
+   status("Deriv error: " + d.error.message);
+   return;
+  }
+
+  if(d.msg_type === "active_symbols"){
+   loadMarkets(d.active_symbols || []);
+  }
+
+  if(d.msg_type === "history"){
+   const id = d.echo_req && d.echo_req.req_id;
+   const info = requestMap[id];
+   if(!info) return;
+
+   const candles = d.candles ||
+    (d.history && d.history.candles) || [];
+
+   markets[info.symbol][info.timeframe] =
+    candles.map(c => ({
+     open:Number(c.open),
+     high:Number(c.high),
+     low:Number(c.low),
+     close:Number(c.close),
+     epoch:Number(c.epoch)
+    }));
+
+   render();
+  }
+
+  if(d.msg_type === "tick"){
+   const symbol = d.tick && d.tick.symbol;
+   if(!markets[symbol]) return;
+
+   markets[symbol].price = Number(d.tick.quote);
+   markets[symbol].lastUpdate = new Date();
+   render();
+  }
+ };
+
+ ws.onerror = () => status("Connection error. Please reconnect.");
+
+ ws.onclose = () => status("Disconnected. Tap Reconnect.");
+}
+
+function loadMarkets(list){
+ const selected = [];
+
+ for(const n of wanted){
+  const found = list.find(x =>
+   new RegExp("Volatility\\s*" + n + "\\s*Index$","i")
+    .test(x.display_name || "")
+  );
+  if(found) selected.push(found);
+ }
+
+ if(!selected.length){
+  status("Connected, but the expected market names were not found.");
+  return;
+ }
+
+ selected.forEach(item => {
+  const symbol = item.symbol;
+
+  markets[symbol] = {
+   name:item.display_name,
+   price:null,
+   M5:[],
+   M15:[]
+  };
+
+  [300,900].forEach((seconds,index) => {
+   const id = ++requestId;
+   requestMap[id] = {
+    symbol,
+    timeframe:index===0?"M5":"M15"
+   };
+
+   ws.send(JSON.stringify({
+    ticks_history:symbol,
+    count:200,
+    end:"latest",
+    style:"candles",
+    granularity:seconds,
+    req_id:id
+   }));
+  });
+
+  ws.send(JSON.stringify({
+   ticks:symbol,
+   subscribe:1,
+   req_id:++requestId
+  }));
+ });
+
+ status("Live connection active. Loading M5 and M15 candles...");
+}
+
+function ema(values,period){
+ if(values.length < period) return null;
+ const k=2/(period+1);
+ let result=values[0];
+ for(let i=1;i<values.length;i++)
+  result=values[i]*k+result*(1-k);
+ return result;
+}
+
+function rsi(values,period=14){
+ if(values.length <= period) return null;
+ let gains=0, losses=0;
+ for(let i=values.length-period;i<values.length;i++){
+  const change=values[i]-values[i-1];
+  if(change>0) gains+=change;
+  else losses-=change;
+ }
+ if(losses===0) return 100;
+ return 100-(100/(1+gains/losses));
+}
+
+function analyse(m){
+ const candles=m.M5;
+ const higher=m.M15;
+
+ if(candles.length<100 || higher.length<50 || !m.price)
+  return {signal:"LOADING",reason:"Waiting for historical candles"};
+
+ const closes=candles.map(c=>c.close);
+ const closes15=higher.map(c=>c.close);
+
+ const e20=ema(closes,20);
+ const e50=ema(closes,50);
+ const e200=ema(closes,200);
+ const r=rsi(closes);
+ const h20=ema(closes15,20);
+ const h50=ema(closes15,50);
+
+ const recent=candles.slice(-20);
+ const atr=recent.reduce((sum,c)=>sum+(c.high-c.low),0)/recent.length;
+ const support=Math.min(...recent.map(c=>c.low));
+ const resistance=Math.max(...recent.map(c=>c.high));
+
+ const up=e20>e50 && e50>e200 &&
+          h20>h50 && r>=50 && r<=68;
+
+ const down=e20<e50 && e50<e200 &&
+            h20<h50 && r>=32 && r<=50;
+
+ let signal="NO TRADE";
+ let entry=m.price;
+ let sl=0,tp=0;
+
+ if(up && m.price>e20){
+  signal="BUY LIMIT";
+  entry=m.price-0.25*atr;
+  sl=Math.min(support,entry-atr);
+  tp=entry+2*(entry-sl);
+ }else if(down && m.price<e20){
+  signal="SELL LIMIT";
+  entry=m.price+0.25*atr;
+  sl=Math.max(resistance,entry+atr);
+  tp=entry-2*(sl-entry);
+ }
+
+ return {
+  signal,
+  entry,sl,tp,r,e20,e50,e200,
+  support,resistance,
+  reason:signal==="NO TRADE"?
+   "Trend and momentum conditions are not aligned":
+   "M5 trend and M15 confirmation aligned"
+ };
+}
+
+function fmt(n){
+ return Number.isFinite(n)?n.toFixed(4):"--";
+}
+
+function render(){
+ const root=document.getElementById("cards");
+ root.innerHTML="";
+
+ Object.entries(markets).forEach(([symbol,m])=>{
+  const a=analyse(m);
+  const card=document.createElement("div");
+  card.className="card";
+
+  const heading=document.createElement("div");
+  heading.className="name";
+  heading.textContent=m.name;
+  card.appendChild(heading);
+
+  const price=document.createElement("div");
+  price.className="price";
+  price.textContent=m.price===null?"Loading...":fmt(m.price);
+  card.appendChild(price);
+
+  const signal=document.createElement("div");
+  signal.className="signal "+(
+   a.signal==="BUY LIMIT"?"buy":
+   a.signal==="SELL LIMIT"?"sell":"no"
+  );
+  signal.textContent=a.signal;
+  card.appendChild(signal);
+
+  const details=document.createElement("div");
+  details.className="details";
+  details.textContent =
+   "Entry: "+fmt(a.entry)+"\n"+
+   "Stop loss: "+fmt(a.sl)+"\n"+
+   "Take profit: "+fmt(a.tp)+"\n"+
+   "RSI (14): "+fmt(a.r)+"\n"+
+   "EMA 20: "+fmt(a.e20)+"\n"+
+   "EMA 50: "+fmt(a.e50)+"\n"+
+   "EMA 200: "+fmt(a.e200)+"\n"+
+   "Support: "+fmt(a.support)+"\n"+
+   "Resistance: "+fmt(a.resistance)+"\n"+
+   "Analysis: "+a.reason;
+  details.style.whiteSpace="pre-line";
+  card.appendChild(details);
+
+  root.appendChild(card);
+ });
+}
+
+connect();
+</script>
+</body>
+</html>

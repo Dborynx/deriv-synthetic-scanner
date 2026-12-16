@@ -3,262 +3,576 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Deriv Synthetic Scanner</title>
+<meta name="theme-color" content="#101827">
+<title>Deriv Synthetic Market Scanner</title>
+
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#101827;color:#f1f5f9;font-family:Arial,sans-serif;padding:16px}
+body{
+ margin:0;padding:16px;
+ background:#101827;color:#f1f5f9;
+ font-family:Arial,sans-serif
+}
 h1{font-size:23px;margin:5px 0}
-.sub{color:#9caec4;font-size:13px;margin-bottom:18px}
-.status{padding:12px;background:#1e293b;border-radius:9px;margin-bottom:15px;font-size:14px}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#f59e0b;margin-right:7px}
-button{background:#2563eb;color:white;border:0;padding:12px 17px;border-radius:8px;font-weight:bold}
-.cards{display:grid;gap:12px;margin-top:16px}
-.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:15px}
-.name{font-weight:bold;font-size:17px}
-.price{font-size:23px;font-weight:bold;margin:12px 0}
-.signal{font-weight:bold;padding:7px 10px;border-radius:6px;display:inline-block;background:#475569}
+.subtitle{color:#94a3b8;font-size:13px;margin-bottom:17px}
+.status{
+ background:#1e293b;padding:13px;
+ border-radius:9px;margin-bottom:14px;
+ font-size:13px;line-height:1.6;
+ overflow-wrap:anywhere
+}
+button{
+ background:#2563eb;color:white;border:0;
+ padding:12px 18px;border-radius:8px;
+ font-weight:bold;font-size:14px
+}
+.cards{display:grid;gap:13px;margin-top:17px}
+.card{
+ background:#1e293b;border:1px solid #334155;
+ border-radius:12px;padding:15px
+}
+.name{font-size:17px;font-weight:bold}
+.symbol{font-size:11px;color:#94a3b8;margin-top:5px}
+.price{font-size:25px;font-weight:bold;margin:13px 0}
+.signal{
+ display:inline-block;padding:8px 11px;
+ border-radius:7px;font-weight:bold;font-size:13px
+}
 .buy{background:#065f46;color:#d1fae5}
 .sell{background:#991b1b;color:#fee2e2}
-.no{background:#475569;color:#e2e8f0}
-.details{font-size:13px;line-height:1.9;color:#cbd5e1;margin-top:12px}
-.small{font-size:12px;color:#94a3b8;margin-top:15px;line-height:1.6}
+.neutral{background:#475569;color:#f1f5f9}
+.details{
+ font-size:13px;line-height:1.9;
+ color:#cbd5e1;margin-top:12px;
+ white-space:pre-line
+}
+.note{
+ color:#94a3b8;font-size:12px;
+ line-height:1.7;margin-top:20px
+}
 </style>
 </head>
+
 <body>
+
 <h1>Deriv Synthetic Scanner</h1>
-<div class="sub">Live market monitoring • Read-only • No automatic trading</div>
+
+<div class="subtitle">
+Six synthetic markets | Live prices | M5 and M15 analysis
+</div>
 
 <div class="status" id="status">
-<span class="dot"></span>Connecting to Deriv...
+Connecting to Deriv...
 </div>
+
 <button onclick="connect()">Reconnect</button>
+
 <div class="cards" id="cards"></div>
 
-<div class="small">
-Signals are experimental technical-analysis calculations, not guaranteed trade opportunities.
-Always verify prices and setups on your Deriv MT5 platform.
-Do not use these signals with real money until thoroughly tested.
+<div class="note">
+READ-ONLY SCANNER. No account login or automatic trading.
+
+Signals are experimental technical-analysis setups, not
+verified trading recommendations. Entry, stop-loss and
+take-profit values are estimates. Always verify them on
+your MT5 charts. Test on a demo account first.
 </div>
 
 <script>
+"use strict";
+
+/* DERIV PUBLIC MARKET DATA CONNECTION */
+
 const ENDPOINT =
 "wss://api.derivws.com/trading/v1/options/ws/public";
 
-const wanted = [10,25,50,75];
-let ws;
-let markets = {};
-let requestMap = {};
-let requestId = 10;
+/* SIX INDIVIDUAL MARKETS */
 
-function status(message){
- document.getElementById("status").textContent = message;
+const TARGETS = [
+ {symbol:"R_10",name:"Volatility 10 Index"},
+ {symbol:"R_25",name:"Volatility 25 Index"},
+ {symbol:"R_50",name:"Volatility 50 Index"},
+ {symbol:"R_75",name:"Volatility 75 Index"},
+ {symbol:"R_100",name:"Volatility 100 Index"},
+ {symbol:"1HZ100V",name:"Volatility 100 (1s) Index"}
+];
+
+let ws=null;
+let markets={};
+let requestMap={};
+let requestId=100;
+let connectionGeneration=0;
+
+function setStatus(message){
+ document.getElementById("status").textContent=message;
+}
+
+function send(request){
+ if(!ws || ws.readyState!==WebSocket.OPEN){
+  return false;
+ }
+ ws.send(JSON.stringify(request));
+ return true;
 }
 
 function connect(){
- if(ws) ws.close();
 
- markets = {};
- requestMap = {};
- document.getElementById("cards").innerHTML = "";
- status("Connecting to Deriv public market data...");
+ connectionGeneration++;
+ const generation=connectionGeneration;
 
- ws = new WebSocket(ENDPOINT);
+ if(ws){
+  ws.onclose=null;
+  ws.close();
+ }
 
- ws.onopen = () => {
-  status("Connected. Finding synthetic markets...");
-  ws.send(JSON.stringify({
-   active_symbols:"brief",
+ markets={};
+ requestMap={};
+
+ document.getElementById("cards").innerHTML="";
+
+ setStatus("Connecting to Deriv public market data...");
+
+ ws=new WebSocket(ENDPOINT);
+
+ ws.onopen=function(){
+
+  if(generation!==connectionGeneration)return;
+
+  setStatus("Connected. Discovering six synthetic markets...");
+
+  send({
+   active_symbols:"full",
    req_id:1
-  }));
+  });
  };
 
- ws.onmessage = event => {
-  let d;
-  try { d = JSON.parse(event.data); }
-  catch(e){ return; }
+ ws.onmessage=function(event){
 
-  if(d.error){
-   status("Deriv error: " + d.error.message);
+  if(generation!==connectionGeneration)return;
+
+  let data;
+
+  try{
+   data=JSON.parse(event.data);
+  }catch(error){
    return;
   }
 
-  if(d.msg_type === "active_symbols"){
-   loadMarkets(d.active_symbols || []);
+  if(data.error){
+   setStatus("Deriv error: "+data.error.message);
+   return;
   }
 
-  if(d.msg_type === "history"){
-   const id = d.echo_req && d.echo_req.req_id;
-   const info = requestMap[id];
-   if(!info) return;
-
-   const candles = d.candles ||
-    (d.history && d.history.candles) || [];
-
-   markets[info.symbol][info.timeframe] =
-    candles.map(c => ({
-     open:Number(c.open),
-     high:Number(c.high),
-     low:Number(c.low),
-     close:Number(c.close),
-     epoch:Number(c.epoch)
-    }));
-
-   render();
+  if(data.msg_type==="active_symbols"){
+   loadMarkets(data.active_symbols||[]);
+   return;
   }
 
-  if(d.msg_type === "tick"){
-   const symbol = d.tick && d.tick.symbol;
-   if(!markets[symbol]) return;
+  if(data.msg_type==="candles"){
+   receiveCandles(data);
+   return;
+  }
 
-   markets[symbol].price = Number(d.tick.quote);
-   markets[symbol].lastUpdate = new Date();
-   render();
+  if(data.msg_type==="tick"){
+   receiveTick(data);
+   return;
   }
  };
 
- ws.onerror = () => status("Connection error. Please reconnect.");
+ ws.onerror=function(){
+  if(generation===connectionGeneration){
+   setStatus("Connection error. Please reconnect.");
+  }
+ };
 
- ws.onclose = () => status("Disconnected. Tap Reconnect.");
+ ws.onclose=function(){
+  if(generation===connectionGeneration){
+   setStatus("Disconnected. Tap Reconnect.");
+  }
+ };
 }
 
+/* IDENTIFY THE EXACT SIX SYMBOLS */
+
 function loadMarkets(list){
- const selected = [];
 
- for(const n of wanted){
-  const found = list.find(x =>
-   new RegExp("Volatility\\s*" + n + "\\s*Index$","i")
-    .test(x.display_name || "")
+ const selected=TARGETS.map(function(target){
+
+  return {
+   target:target,
+   item:list.find(function(item){
+    return item.underlying_symbol===target.symbol;
+   })
+  };
+
+ }).filter(function(result){
+  return Boolean(result.item);
+ });
+
+ const missing=TARGETS.filter(function(target){
+  return !list.some(function(item){
+   return item.underlying_symbol===target.symbol;
+  });
+ });
+
+ if(selected.length===0){
+
+  const available=list
+   .filter(function(item){
+    return item.market==="synthetic_index";
+   })
+   .map(function(item){
+    return item.underlying_symbol_name+
+     " ["+item.underlying_symbol+"]";
+   });
+
+  setStatus(
+   "No requested symbols found. Available synthetic markets: "+
+   (available.join(", ")||"None returned")
   );
-  if(found) selected.push(found);
- }
 
- if(!selected.length){
-  status("Connected, but the expected market names were not found.");
   return;
  }
 
- selected.forEach(item => {
-  const symbol = item.symbol;
+ selected.forEach(function(result){
 
-  markets[symbol] = {
-   name:item.display_name,
+  const item=result.item;
+  const symbol=item.underlying_symbol;
+
+  markets[symbol]={
+   name:result.target.name,
+   symbol:symbol,
+   pipSize:Number(item.pip_size)||2,
    price:null,
    M5:[],
-   M15:[]
+   M15:[],
+   updated:null
   };
 
-  [300,900].forEach((seconds,index) => {
-   const id = ++requestId;
-   requestMap[id] = {
-    symbol,
-    timeframe:index===0?"M5":"M15"
-   };
+  /* M5 historical candles */
 
-   ws.send(JSON.stringify({
-    ticks_history:symbol,
-    count:200,
-    end:"latest",
-    style:"candles",
-    granularity:seconds,
-    req_id:id
-   }));
-  });
+  requestCandles(symbol,300,"M5");
 
-  ws.send(JSON.stringify({
+  /* M15 historical candles */
+
+  requestCandles(symbol,900,"M15");
+
+  /* Live price subscription */
+
+  send({
    ticks:symbol,
    subscribe:1,
    req_id:++requestId
-  }));
+  });
+
  });
 
- status("Live connection active. Loading M5 and M15 candles...");
+ render();
+
+ let message="Markets found: "+selected.length+
+  " of 6. Loading historical candles.";
+
+ if(missing.length){
+  message+=" Not returned: "+
+   missing.map(function(x){return x.name;}).join(", ");
+ }
+
+ setStatus(message);
 }
 
+/* REQUEST HISTORICAL CANDLES */
+
+function requestCandles(symbol,granularity,timeframe){
+
+ const id=++requestId;
+
+ requestMap[id]={
+  symbol:symbol,
+  timeframe:timeframe
+ };
+
+ send({
+  ticks_history:symbol,
+  count:250,
+  end:"latest",
+  style:"candles",
+  granularity:granularity,
+  req_id:id
+ });
+}
+
+/* RECEIVE HISTORICAL CANDLES */
+
+function receiveCandles(data){
+
+ const id=data.req_id||
+  (data.echo_req&&data.echo_req.req_id);
+
+ const request=requestMap[id];
+
+ if(!request)return;
+
+ const market=markets[request.symbol];
+
+ if(!market)return;
+
+ const candles=data.candles||[];
+
+ market[request.timeframe]=candles
+  .map(function(c){
+   return {
+    open:Number(c.open),
+    high:Number(c.high),
+    low:Number(c.low),
+    close:Number(c.close),
+    epoch:Number(c.epoch)
+   };
+  })
+  .filter(function(c){
+   return Number.isFinite(c.open)&&
+    Number.isFinite(c.high)&&
+    Number.isFinite(c.low)&&
+    Number.isFinite(c.close);
+  });
+
+ render();
+
+ updateStatus();
+}
+
+/* RECEIVE LIVE PRICES */
+
+function receiveTick(data){
+
+ if(!data.tick)return;
+
+ const symbol=data.tick.symbol;
+
+ if(!markets[symbol])return;
+
+ const quote=Number(data.tick.quote);
+
+ if(!Number.isFinite(quote))return;
+
+ markets[symbol].price=quote;
+ markets[symbol].updated=new Date();
+
+ render();
+}
+
+/* CONNECTION STATUS */
+
+function updateStatus(){
+
+ const found=Object.keys(markets).length;
+
+ const ready=Object.values(markets).filter(function(m){
+  return m.M5.length>=200&&m.M15.length>=50&&
+   m.price!==null;
+ }).length;
+
+ setStatus(
+  "Connected | "+found+" markets identified | "+
+  ready+" markets ready for analysis."
+ );
+}
+
+/* EXPONENTIAL MOVING AVERAGE */
+
 function ema(values,period){
- if(values.length < period) return null;
- const k=2/(period+1);
- let result=values[0];
- for(let i=1;i<values.length;i++)
-  result=values[i]*k+result*(1-k);
+
+ if(values.length<period)return null;
+
+ let total=0;
+
+ for(let i=0;i<period;i++){
+  total+=values[i];
+ }
+
+ let result=total/period;
+ const multiplier=2/(period+1);
+
+ for(let i=period;i<values.length;i++){
+  result=(values[i]-result)*multiplier+result;
+ }
+
  return result;
 }
 
+/* RELATIVE STRENGTH INDEX */
+
 function rsi(values,period=14){
- if(values.length <= period) return null;
- let gains=0, losses=0;
+
+ if(values.length<=period)return null;
+
+ let gains=0;
+ let losses=0;
+
  for(let i=values.length-period;i<values.length;i++){
+
   const change=values[i]-values[i-1];
-  if(change>0) gains+=change;
+
+  if(change>0)gains+=change;
   else losses-=change;
  }
- if(losses===0) return 100;
- return 100-(100/(1+gains/losses));
+
+ const averageGain=gains/period;
+ const averageLoss=losses/period;
+
+ if(averageLoss===0)return 100;
+
+ const rs=averageGain/averageLoss;
+
+ return 100-(100/(1+rs));
 }
 
+/* ATR RANGE ESTIMATE */
+
+function averageRange(candles){
+
+ const recent=candles.slice(-14);
+
+ if(!recent.length)return null;
+
+ return recent.reduce(function(total,c){
+  return total+(c.high-c.low);
+ },0)/recent.length;
+}
+
+/* INDEPENDENT ANALYSIS FOR EACH MARKET */
+
 function analyse(m){
- const candles=m.M5;
- const higher=m.M15;
 
- if(candles.length<100 || higher.length<50 || !m.price)
-  return {signal:"LOADING",reason:"Waiting for historical candles"};
+ const m5=m.M5;
+ const m15=m.M15;
 
- const closes=candles.map(c=>c.close);
- const closes15=higher.map(c=>c.close);
+ if(m5.length<200||m15.length<50||m.price===null){
 
- const e20=ema(closes,20);
- const e50=ema(closes,50);
- const e200=ema(closes,200);
- const r=rsi(closes);
- const h20=ema(closes15,20);
- const h50=ema(closes15,50);
+  return {
+   signal:"LOADING",
+   reason:"Waiting for historical candles and live price."
+  };
+ }
 
- const recent=candles.slice(-20);
- const atr=recent.reduce((sum,c)=>sum+(c.high-c.low),0)/recent.length;
- const support=Math.min(...recent.map(c=>c.low));
- const resistance=Math.max(...recent.map(c=>c.high));
+ const close5=m5.map(c=>c.close);
+ const close15=m15.map(c=>c.close);
 
- const up=e20>e50 && e50>e200 &&
-          h20>h50 && r>=50 && r<=68;
+ const ema20=ema(close5,20);
+ const ema50=ema(close5,50);
+ const ema200=ema(close5,200);
 
- const down=e20<e50 && e50<e200 &&
-            h20<h50 && r>=32 && r<=50;
+ const higher20=ema(close15,20);
+ const higher50=ema(close15,50);
+
+ const momentum=rsi(close5,14);
+
+ const atr=averageRange(m5);
+
+ const recent=m5.slice(-20);
+
+ const support=Math.min.apply(null,
+  recent.map(c=>c.low));
+
+ const resistance=Math.max.apply(null,
+  recent.map(c=>c.high));
+
+ if([ema20,ema50,ema200,higher20,
+     higher50,momentum,atr].some(v=>v===null)||
+     !Number.isFinite(atr)||atr<=0){
+
+  return {
+   signal:"NO TRADE",
+   reason:"Indicator calculation unavailable."
+  };
+ }
+
+ const bullish=
+  ema20>ema50&&
+  ema50>ema200&&
+  higher20>higher50&&
+  momentum>=50&&momentum<=68;
+
+ const bearish=
+  ema20<ema50&&
+  ema50<ema200&&
+  higher20<higher50&&
+  momentum>=32&&momentum<=50;
 
  let signal="NO TRADE";
- let entry=m.price;
- let sl=0,tp=0;
+ let entry=null;
+ let sl=null;
+ let tp=null;
 
- if(up && m.price>e20){
-  signal="BUY LIMIT";
-  entry=m.price-0.25*atr;
+ let reason="Trend and momentum are not aligned.";
+
+ if(bullish&&m.price>ema20){
+
+  signal="POTENTIAL BUY LIMIT";
+
+  entry=m.price-(0.25*atr);
   sl=Math.min(support,entry-atr);
-  tp=entry+2*(entry-sl);
- }else if(down && m.price<e20){
-  signal="SELL LIMIT";
-  entry=m.price+0.25*atr;
+  tp=entry+(2*(entry-sl));
+
+  reason="Bullish M5 and M15 confirmation. Wait for pullback.";
+ }
+
+ else if(bearish&&m.price<ema20){
+
+  signal="POTENTIAL SELL LIMIT";
+
+  entry=m.price+(0.25*atr);
   sl=Math.max(resistance,entry+atr);
-  tp=entry-2*(sl-entry);
+  tp=entry-(2*(sl-entry));
+
+  reason="Bearish M5 and M15 confirmation. Wait for pullback.";
  }
 
  return {
-  signal,
-  entry,sl,tp,r,e20,e50,e200,
-  support,resistance,
-  reason:signal==="NO TRADE"?
-   "Trend and momentum conditions are not aligned":
-   "M5 trend and M15 confirmation aligned"
+  signal:signal,
+  entry:entry,
+  sl:sl,
+  tp:tp,
+  rsi:momentum,
+  ema20:ema20,
+  ema50:ema50,
+  ema200:ema200,
+  support:support,
+  resistance:resistance,
+  reason:reason
  };
 }
 
-function fmt(n){
- return Number.isFinite(n)?n.toFixed(4):"--";
+/* PRICE DISPLAY USING MARKET DECIMAL PLACES */
+
+function fmt(value,precision=4){
+
+ if(value===null||value===undefined||
+    !Number.isFinite(value)){
+  return "--";
+ }
+
+ const digits=Math.max(0,Math.min(precision,8));
+
+ return value.toFixed(digits);
 }
 
+/* DISPLAY ALL SIX MARKETS */
+
 function render(){
+
  const root=document.getElementById("cards");
+
  root.innerHTML="";
 
- Object.entries(markets).forEach(([symbol,m])=>{
+ TARGETS.forEach(function(target){
+
+  const m=markets[target.symbol];
+
+  if(!m)return;
+
   const a=analyse(m);
+  const p=m.pipSize;
+
   const card=document.createElement("div");
   card.className="card";
 
@@ -267,40 +581,55 @@ function render(){
   heading.textContent=m.name;
   card.appendChild(heading);
 
+  const symbol=document.createElement("div");
+  symbol.className="symbol";
+  symbol.textContent="Symbol: "+m.symbol;
+  card.appendChild(symbol);
+
   const price=document.createElement("div");
   price.className="price";
-  price.textContent=m.price===null?"Loading...":fmt(m.price);
+  price.textContent=m.price===null?
+   "Waiting for live price...":fmt(m.price,p);
   card.appendChild(price);
 
   const signal=document.createElement("div");
-  signal.className="signal "+(
-   a.signal==="BUY LIMIT"?"buy":
-   a.signal==="SELL LIMIT"?"sell":"no"
-  );
+  signal.className="signal "+
+   (a.signal==="POTENTIAL BUY LIMIT"?"buy":
+    a.signal==="POTENTIAL SELL LIMIT"?"sell":"neutral");
+
   signal.textContent=a.signal;
   card.appendChild(signal);
 
   const details=document.createElement("div");
   details.className="details";
-  details.textContent =
-   "Entry: "+fmt(a.entry)+"\n"+
-   "Stop loss: "+fmt(a.sl)+"\n"+
-   "Take profit: "+fmt(a.tp)+"\n"+
-   "RSI (14): "+fmt(a.r)+"\n"+
-   "EMA 20: "+fmt(a.e20)+"\n"+
-   "EMA 50: "+fmt(a.e50)+"\n"+
-   "EMA 200: "+fmt(a.e200)+"\n"+
-   "Support: "+fmt(a.support)+"\n"+
-   "Resistance: "+fmt(a.resistance)+"\n"+
-   "Analysis: "+a.reason;
-  details.style.whiteSpace="pre-line";
+
+  details.textContent=
+   "Potential entry: "+fmt(a.entry,p)+"\n"+
+   "Stop loss estimate: "+fmt(a.sl,p)+"\n"+
+   "Take profit estimate: "+fmt(a.tp,p)+"\n"+
+   "RSI 14: "+fmt(a.rsi,2)+"\n"+
+   "EMA 20: "+fmt(a.ema20,p)+"\n"+
+   "EMA 50: "+fmt(a.ema50,p)+"\n"+
+   "EMA 200: "+fmt(a.ema200,p)+"\n"+
+   "Support: "+fmt(a.support,p)+"\n"+
+   "Resistance: "+fmt(a.resistance,p)+"\n"+
+   "M5 candles: "+m.M5.length+"\n"+
+   "M15 candles: "+m.M15.length+"\n"+
+   "Reason: "+a.reason+"\n"+
+   "Last tick: "+
+   (m.updated?m.updated.toLocaleTimeString():"Waiting");
+
   card.appendChild(details);
 
   root.appendChild(card);
+
  });
 }
 
+/* START */
+
 connect();
+
 </script>
 </body>
 </html>
